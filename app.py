@@ -4,12 +4,14 @@ import pandas as pd
 import plotly.graph_objects as go
 import streamlit as st
 
+from access_ui import administration, require_account, sign_out
+
 from twin import (BAND, END, START, TEST, TZ, EnergyForecast, RoomRepository,
                   advise, compare_day, comfort_status, run_scenario)
 
 st.set_page_config(page_title='AUM Campus Energy Twin', layout='wide')
 
-TEAL, BLUE, AMBER = '#45dfbd', '#8faaff', '#ffd071'
+TEAL, BLUE, AMBER = '#4d7860', '#596b81', '#996932'
 BASE = Path(__file__).resolve().parent
 SETPOINT_MIN, SETPOINT_MAX, SETPOINT_STEP = 18.0, 28.0, 0.5
 
@@ -52,8 +54,9 @@ def chart(frame, curves, y_label, *, band=False, cursor=None):
         fig.add_vline(x=cursor.tz_localize(None), line_dash='dot', line_color='#acbdda')
     fig.update_layout(height=270, margin=dict(l=12, r=15, t=10, b=12), hovermode='x unified',
                       yaxis_title=y_label, xaxis_title='Kuwait time', legend=dict(orientation='h', y=1.14),
-                      font=dict(size=13))
-    fig.update_xaxes(tickformat='%H:%M')
+                      paper_bgcolor='#F7F3E8', plot_bgcolor='#F7F3E8', font=dict(size=13, color='#26372D'))
+    fig.update_xaxes(tickformat='%H:%M', gridcolor='#DDD8C9')
+    fig.update_yaxes(gridcolor='#DDD8C9')
     st.plotly_chart(fig, width='stretch', config={'displaylogo': False})
 
 
@@ -108,7 +111,7 @@ def scenario_steps(current, settings):
 
 def overview(snapshot, day):
     st.subheader('Room overview')
-    st.caption('Room cards simulate cooling. The campus summary shows stored readings for the selected time.')
+    st.caption('Read-only room readings for the selected time. Open a room to explore its history.')
     occupied = snapshot.occupancy_persons.sum()
     capacity = snapshot.capacity.sum()
     campus_energy = day.energy_kwh.sum()
@@ -121,27 +124,11 @@ def overview(snapshot, day):
         with panel.container(border=True):
             st.caption(row.room_id)
             st.subheader(row['name'])
-            key, settings = scenario_settings(row)
-            try:
-                steps = scenario_steps(row, settings)
-            except ValueError as error:
-                steps = None
-                st.metric('Simulated temperature after 1 hour', 'Unavailable')
-                st.caption(str(error))
-            else:
-                temperature = steps.iloc[-1].scenario_temp_c
-                st.metric('Simulated temperature after 1 hour', amount(temperature, '.1f', ' °C'))
-                status = comfort_status(temperature, settings['occupancy'])
-                st.write(f'**{status}**')
-
-            starting_temperature = amount(row.temperature_c, '.1f', ' °C')
-            stored_occupancy = amount(row.occupancy_persons, '.0f', f' / {row.capacity} people')
-            st.caption(f'Starts at {starting_temperature} · Stored occupancy {stored_occupancy} · {row.humidity_pct:.1f}% RH')
-            setpoint_buttons(row['name'], key, settings['setpoint'])
-            occupancy_slider(row, key, settings)
-            if steps is not None:
-                st.caption(f'**Simulated next hour** · {steps.scenario_kwh.sum():.2f} kWh')
-                st.caption(f'First interval · {steps.iloc[0].scenario_kw:.2f} kW')
+            st.metric('Recorded indoor temperature', amount(row.temperature_c, '.1f', ' °C'))
+            st.write(f'**{comfort_status(row.temperature_c, row.occupancy_persons)}**')
+            occupancy = amount(row.occupancy_persons, '.0f', f' / {row.capacity} people')
+            st.caption(f'Occupancy {occupancy} · {row.humidity_pct:.1f}% RH')
+            st.caption(f'Cooling power {row.power_kw:.2f} kW')
             st.button(f'Open {row["name"]}', key=f'open_{row.room_id}', on_click=go_to,
                       args=('Room detail', row.room_id), width='stretch')
     st.subheader('Cooling history')
@@ -150,7 +137,7 @@ def overview(snapshot, day):
           cursor=snapshot.timestamp.iloc[0])
 
 
-def detail(current, day, cursor, room_id):
+def detail(current, day, cursor, room_id, role):
     st.subheader(f'Room detail · {current["name"]}')
     a, b, c, d = st.columns(4)
     a.metric('Indoor temperature', amount(current.temperature_c, '.1f', ' °C'))
@@ -161,7 +148,8 @@ def detail(current, day, cursor, room_id):
                f'{"Booked" if current.booked == 1 else "No booking" if current.booked == 0 else "Booking unknown"}')
     a, b, _ = st.columns([1, 1, 2])
     a.button('View recommendations', on_click=go_to, args=('Recommendations',), type='primary')
-    b.button('Open room simulation', on_click=go_to, args=('Room simulation',))
+    if role in ('Manager', 'Administrator'):
+        b.button('Open room simulation', on_click=go_to, args=('Room simulation',))
     energy, comfort, occupancy = st.tabs(['Energy', 'Temperature and humidity', 'Occupancy'])
     with energy:
         chart(day, [('energy_kwh', 'Fixed schedule', BLUE, 'solid', 'linear'),
@@ -187,11 +175,12 @@ def detail(current, day, cursor, room_id):
               'Occupancy (people)', cursor=cursor)
         booked = day[day.booked == 1]
         st.caption(f'{len(booked)} booked 15-minute slots on the selected day.')
-    with st.expander('Joined records and CSV'):
+    with st.expander('Joined room records'):
         exported = day.assign(data_source='simulated')
         st.dataframe(exported, width='stretch', hide_index=True)
-        st.download_button('Download selected room and day', exported.to_csv(index=False),
-                           file_name=f'{room_id}_{cursor:%Y-%m-%d}.csv', mime='text/csv')
+        if role in ('Analyst', 'Administrator'):
+            st.download_button('Download selected room and day', exported.to_csv(index=False),
+                               file_name=f'{room_id}_{cursor:%Y-%m-%d}.csv', mime='text/csv')
 
 
 def recommendations(current, day, cursor, room_id):
@@ -296,22 +285,35 @@ def room_simulation(current, cursor):
 
 
 def main():
-    st.session_state.setdefault('screen', 'Room overview')
+    store, account = require_account(BASE)
+    role = account['role']
+    pages = ['Room overview', 'Room detail', 'Recommendations']
+    if role in ('Manager', 'Administrator'):
+        pages.append('Room simulation')
+    if role == 'Administrator':
+        pages.append('Administration')
+    if st.session_state.get('screen') not in pages:
+        st.session_state.screen = pages[0]
     st.session_state.setdefault('room', 'R01')
     st.title('Campus Energy & Comfort')
     st.caption('AUM · Digital twin prototype · Simulated data · Kuwait time')
     with st.sidebar:
         st.header('Explore the campus')
-        page = st.radio('Screen', ['Room overview', 'Room detail', 'Recommendations', 'Room simulation'],
-                        key='screen')
-        room_id = st.selectbox('Room', ['R01', 'R02', 'R03'], key='room',
-                               format_func={'R01': 'Room A · R01', 'R02': 'Room B · R02',
-                                            'R03': 'Lab A · R03'}.get)
-        date = st.date_input('Date', value=TEST.date() + pd.Timedelta(days=2), min_value=START.date(),
-                             max_value=(END - pd.Timedelta(days=1)).date(), format='DD/MM/YYYY')
-        slots = pd.date_range(local_time(date), periods=96, freq='15min')
-        slot = st.select_slider('Time in Kuwait', list(range(96)), value=45,
-                                format_func=lambda i: slots[i].strftime('%H:%M'))
+        st.caption(f"{role} · {account['email']}")
+        st.button('Sign out', on_click=sign_out)
+        page = st.radio('Screen', pages, key='screen')
+        if page != 'Administration':
+            room_id = st.selectbox('Room', ['R01', 'R02', 'R03'], key='room',
+                                   format_func={'R01': 'Room A · R01', 'R02': 'Room B · R02',
+                                                'R03': 'Lab A · R03'}.get)
+            date = st.date_input('Date', value=TEST.date() + pd.Timedelta(days=2), min_value=START.date(),
+                                 max_value=(END - pd.Timedelta(days=1)).date(), format='DD/MM/YYYY')
+            slots = pd.date_range(local_time(date), periods=96, freq='15min')
+            slot = st.select_slider('Time in Kuwait', list(range(96)), value=45,
+                                    format_func=lambda i: slots[i].strftime('%H:%M'))
+    if page == 'Administration':
+        administration(store, st.session_state.identity)
+        return
     cursor = slots[slot]
     st.caption(f'{cursor:%A, %d %b %Y · %H:%M} AST')
     day = records(slots[0], slots[0] + pd.Timedelta(days=1), None if page == 'Room overview' else room_id)
@@ -322,7 +324,7 @@ def main():
     if page == 'Room overview':
         overview(snapshot, day)
     elif page == 'Room detail':
-        detail(snapshot.iloc[0], day, cursor, room_id)
+        detail(snapshot.iloc[0], day, cursor, room_id, role)
     elif page == 'Recommendations':
         recommendations(snapshot.iloc[0], day, cursor, room_id)
     else:

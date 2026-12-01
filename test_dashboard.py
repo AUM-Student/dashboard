@@ -1,9 +1,13 @@
+import os
+from tempfile import TemporaryDirectory
 import unittest
+from unittest.mock import patch
 from pathlib import Path
 
 import pandas as pd
 from streamlit.testing.v1 import AppTest
 
+from auth import AccountStore, MAX_FAILURES
 from twin import END, START, TEST, EnergyForecast, RoomRepository, advise, compare_day, run_scenario
 
 BASE = Path(__file__).resolve().parent
@@ -81,47 +85,66 @@ class DashboardTest(unittest.TestCase):
         self.assertEqual(automatic.scenario_kwh.sum(), 0)
         self.assertGreater(automatic.reference_kwh.sum(), 0)
 
-    def test_room_card_controls_share_state_and_recalculate(self):
-        at = AppTest.from_file(str(BASE / 'app.py'), default_timeout=20).run()
+    def dashboard(self):
+        tmp = TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        env = {'AUM_ACCOUNTS_DB': str(Path(tmp.name) / 'accounts.sqlite'),
+               'AUM_ADMIN_EMAIL': 'test-admin@example.com',
+               'AUM_ADMIN_PASSWORD': 'Test-only-local-setup-19!'}
+        mock = patch.dict(os.environ, env)
+        mock.start()
+        self.addCleanup(mock.stop)
+        app = AppTest.from_file(str(BASE / 'app.py'), default_timeout=20).run()
+        self.assertIn('Sign in', [button.label for button in app.button])
+        app.text_input[0].set_value(env['AUM_ADMIN_EMAIL'])
+        app.text_input[1].set_value(env['AUM_ADMIN_PASSWORD'])
+        app.button[0].click().run()
+        self.assertFalse(app.exception)
+        return app
 
-        def summaries():
-            return [caption.value for caption in at.caption if 'Simulated next hour' in caption.value]
+    def test_overview_readings_are_unchanged_by_simulation(self):
+        at = self.dashboard()
 
         def temperatures():
-            return [m.value for m in at.metric if m.label == 'Simulated temperature after 1 hour']
+            return [m.value for m in at.metric if m.label == 'Recorded indoor temperature']
 
-        initial = summaries()
         self.assertEqual(temperatures(), ['24.0 °C'] * 3)
-        at.button(key='lower_scenario_R01').click().run()
-        self.assertEqual(temperatures(), ['23.5 °C', '24.0 °C', '24.0 °C'])
-        colder = summaries()
-        self.assertNotEqual(colder[0], initial[0])
-        self.assertEqual(colder[1:], initial[1:])
-        at.button(key='raise_scenario_R01').click().run()
-        self.assertEqual(temperatures(), ['24.0 °C'] * 3)
-        self.assertEqual(summaries(), initial)
-
-        at.slider(key='headcount_scenario_R01').set_value(0).run()
-        self.assertNotEqual(summaries()[0], initial[0])
-        at.button(key='raise_scenario_R01').click().run()
-        card_temperature = temperatures()[0]
+        self.assertFalse(at.slider)
         at.button(key='open_R01').click().run()
         next(b for b in at.button if b.label == 'Open room simulation').click().run()
-        self.assertEqual(at.slider(key='headcount_scenario_R01').value, 0)
-        self.assertEqual(at.slider(key='setpoint_scenario_R01').value, 24.5)
-        self.assertEqual(next(m.value for m in at.metric if m.label == 'Temperature after one hour'),
-                         card_temperature)
         at.button(key='lower_scenario_R01').click().run()
-        self.assertEqual(at.slider(key='setpoint_scenario_R01').value, 24.0)
+        self.assertIn('23.5 °C', [m.value for m in at.metric if m.label == 'Temperature after one hour'])
         at.radio(key='screen').set_value('Room overview').run()
-        self.assertEqual(at.slider(key='headcount_scenario_R01').value, 0)
-        at.date_input[0].set_value((END - pd.Timedelta(days=1)).date()).run()
-        at.select_slider[0].set_value(95).run()
-        self.assertEqual(temperatures(), ['Unavailable'] * 3)
+        self.assertEqual(temperatures(), ['24.0 °C'] * 3)
         self.assertFalse(at.exception)
 
+    def test_admin_controls_account_lifecycle(self):
+        with TemporaryDirectory() as tmp:
+            store = AccountStore(Path(tmp) / 'accounts.sqlite')
+            email, password = 'admin@example.com', 'Test-only-local-admin-22!'
+            store.initialize(email, password)
+            admin = store.authenticate(email, password)
+            user_email = 'reader@example.com'
+            old = 'Test-only-local-reader-25!'
+            new = 'Test-only-local-revised-28!'
+            store.create_account(admin, user_email, 'Analyst', old)
+            analyst = store.authenticate(user_email, old)
+            self.assertEqual(store.identity(analyst)['role'], 'Analyst')
+            with self.assertRaises(PermissionError):
+                store.update_account(analyst, user_email, 'Administrator', True)
+            store.update_account(admin, user_email, 'Manager', False, new)
+            self.assertIsNone(store.identity(analyst))
+            self.assertIsNone(store.authenticate(user_email, new))
+            store.update_account(admin, user_email, 'Manager', True)
+            self.assertIsNone(store.authenticate(user_email, old))
+            self.assertEqual(store.identity(store.authenticate(user_email, new))['role'], 'Manager')
+            for _ in range(MAX_FAILURES):
+                self.assertIsNone(store.authenticate(user_email, 'wrong'))
+            self.assertIsNone(store.authenticate(user_email, new))
+            self.assertEqual(len(store.activity(admin)), 3)
+
     def test_simulator_screen_reacts_to_controls(self):
-        at = AppTest.from_file(str(BASE / 'app.py'), default_timeout=20).run()
+        at = self.dashboard()
         next(b for b in at.button if b.label == 'Open Room B').click().run()
         next(b for b in at.button if b.label == 'Open room simulation').click().run()
         self.assertIn('Room simulation · Room B', [h.value for h in at.subheader])
@@ -145,7 +168,7 @@ class DashboardTest(unittest.TestCase):
         self.assertFalse(at.exception)
 
     def test_navigation_and_filter_updates(self):
-        at = AppTest.from_file(str(BASE / 'app.py'), default_timeout=20).run()
+        at = self.dashboard()
         for name in ['Room A', 'Room B', 'Lab A']:
             next(b for b in at.button if b.label == f'Open {name}').click().run()
             self.assertFalse(at.exception)
