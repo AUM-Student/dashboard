@@ -1,3 +1,4 @@
+from html import escape
 from pathlib import Path
 
 import pandas as pd
@@ -96,7 +97,7 @@ def setpoint_buttons(room_name, key, setpoint):
 def occupancy_slider(current, key, settings):
     widget = 'headcount_' + key
     st.session_state[widget] = settings['occupancy']
-    st.slider('Manual occupancy (people)', min_value=0, max_value=int(current.capacity),
+    st.slider('Manual occupancy (students)', min_value=0, max_value=int(current.capacity),
               key=widget, on_change=update_setting, args=(key, 'occupancy', widget))
 
 
@@ -112,12 +113,13 @@ def scenario_steps(current, settings):
 def overview(snapshot, day):
     st.subheader('Room overview')
     st.caption('Read-only room readings for the selected time. Open a room to explore its history.')
+    st.html(BASE / 'room_readings.css')
     occupied = snapshot.occupancy_persons.sum()
     capacity = snapshot.capacity.sum()
     campus_energy = day.energy_kwh.sum()
     metrics = st.columns(4)
     metrics[0].metric('Cooling power', f'{snapshot.power_kw.sum():.2f} kW')
-    metrics[1].metric('Room use', f'{occupied:.0f} / {capacity:.0f}')
+    metrics[1].metric('Room use', f'{occupied:.0f} / {capacity:.0f} students')
     metrics[2].metric('Mean indoor humidity', f'{snapshot.humidity_pct.mean():.1f}% RH')
     metrics[3].metric('Fixed-schedule energy · selected day', f'{campus_energy:.2f} kWh')
     for panel, (_, row) in zip(st.columns(3), snapshot.iterrows()):
@@ -126,9 +128,16 @@ def overview(snapshot, day):
             st.subheader(row['name'])
             st.metric('Recorded indoor temperature', amount(row.temperature_c, '.1f', ' °C'))
             st.write(f'**{comfort_status(row.temperature_c, row.occupancy_persons)}**')
-            occupancy = amount(row.occupancy_persons, '.0f', f' / {row.capacity} people')
-            st.caption(f'Occupancy {occupancy} · {row.humidity_pct:.1f}% RH')
-            st.caption(f'Cooling power {row.power_kw:.2f} kW')
+            readings = (
+                ('Occupancy', amount(row.occupancy_persons, '.0f', f' / {int(row.capacity)} students')),
+                ('Humidity', amount(row.humidity_pct, '.1f', '% RH')),
+                ('Cooling power', amount(row.power_kw, '.2f', ' kW')),
+            )
+            values = ''.join(
+                f'<div><dt>{label}</dt><dd>{escape(value)}</dd></div>'
+                for label, value in readings
+            )
+            st.html(f'<dl class="aum-room-readings">{values}</dl>')
             st.button(f'Open {row["name"]}', key=f'open_{row.room_id}', on_click=go_to,
                       args=('Room detail', row.room_id), width='stretch')
     st.subheader('Cooling history')
@@ -142,7 +151,7 @@ def detail(current, day, cursor, room_id, role):
     a, b, c, d = st.columns(4)
     a.metric('Indoor temperature', amount(current.temperature_c, '.1f', ' °C'))
     b.metric('Relative humidity', amount(current.humidity_pct, '.1f', '% RH'))
-    c.metric('Occupancy', amount(current.occupancy_persons, '.0f', f' / {int(current.capacity)}'))
+    c.metric('Occupancy', amount(current.occupancy_persons, '.0f', f' / {int(current.capacity)} students'))
     d.metric('Cooling power', amount(current.power_kw, '.2f', ' kW'))
     st.caption(f'{comfort_status(current.temperature_c, current.occupancy_persons)} · '
                f'{"Booked" if current.booked == 1 else "No booking" if current.booked == 0 else "Booking unknown"}')
@@ -171,13 +180,14 @@ def detail(current, day, cursor, room_id, role):
         chart(day, [('humidity_pct', 'Fixed schedule RH', AMBER, 'solid', 'linear')],
               'Relative humidity (%)', cursor=cursor)
     with occupancy:
-        chart(day, [('occupancy_persons', 'People present', TEAL, 'solid', 'hv')],
-              'Occupancy (people)', cursor=cursor)
+        chart(day, [('occupancy_persons', 'Students present', TEAL, 'solid', 'hv')],
+              'Occupancy (students)', cursor=cursor)
         booked = day[day.booked == 1]
         st.caption(f'{len(booked)} booked 15-minute slots on the selected day.')
     with st.expander('Joined room records'):
         exported = day.assign(data_source='simulated')
-        st.dataframe(exported, width='stretch', hide_index=True)
+        st.dataframe(exported, width='stretch', hide_index=True,
+                     column_config={'occupancy_persons': 'Students present'})
         if role in ('Analyst', 'Administrator'):
             st.download_button('Download selected room and day', exported.to_csv(index=False),
                                file_name=f'{room_id}_{cursor:%Y-%m-%d}.csv', mime='text/csv')
@@ -210,7 +220,8 @@ def recommendations(current, day, cursor, room_id):
           'Cooling energy (kWh per 15 min)', cursor=cursor)
     with st.expander('Decision history'):
         history = day.loc[day.timestamp <= cursor, ['timestamp', 'booked', 'occupancy_persons', 'decision']]
-        st.dataframe(history.tail(12).iloc[::-1], width='stretch', hide_index=True)
+        st.dataframe(history.tail(12).iloc[::-1], width='stretch', hide_index=True,
+                     column_config={'occupancy_persons': 'Students present'})
     with st.expander('Forecast evaluation'):
         model = forecast_model()
         st.write('Validation MAE (kWh)', model.validation_mae)

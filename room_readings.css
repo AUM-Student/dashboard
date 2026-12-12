@@ -1,0 +1,28 @@
+.aum-room-readings {
+    color: var(--text-color, #26372D);
+    display: grid;
+    gap: 0.45rem;
+    margin: 0;
+    padding: 0;
+    font-size: 1.125rem;
+    line-height: 1.45;
+}
+
+.aum-room-readings > div {
+    display: flex;
+    flex-wrap: wrap;
+    justify-content: space-between;
+    gap: 0 0.75rem;
+}
+
+.aum-room-readings dt,
+.aum-room-readings dd {
+    font-size: inherit;
+    line-height: inherit;
+    margin: 0;
+}
+
+.aum-room-readings dd {
+    font-weight: 650;
+    font-variant-numeric: tabular-nums;
+}
