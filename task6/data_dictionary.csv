@@ -1,0 +1,16 @@
+variable,unit,range_or_allowed_values,data_type,source_type,definition
+room_id,none,R01 / R02 / R03,text,simulated,"Room identifier. Joint key with timestamp_kuwait."
+timestamp_kuwait,ISO 8601 (+03:00),2026-10-04 00:00 to 2026-12-12 23:45,datetime,simulated,"Start of a 15-minute interval in Kuwait time."
+room_name,none,Room A / Room B / Lab A,text,simulated,Dashboard room label.
+student_capacity,students,20 or 40,integer,simulated,Assumed room capacity.
+booked,flag,0 or 1,integer,simulated,Booking at the interval start.
+students_present,students,0 to room capacity,integer,simulated,Synthetic aggregate student count.
+outdoor_c,°C,18.48–38.50,decimal,simulated,Synthetic outdoor temperature for the interval.
+indoor_fixed_c,°C,20.88–41.02,decimal,simulated,Indoor temperature at interval end using the fixed schedule.
+humidity_fixed_pct,% RH,25–75,decimal,simulated,Modeled indoor humidity at interval end under the fixed schedule.
+cooling_fixed_kw,kW,0–6.38,decimal,simulated,Reference average electrical cooling power under the fixed schedule.
+cooling_fixed_kwh,kWh per 15 min,0–1.595,decimal,simulated,Reference fixed-schedule cooling energy for the interval.
+indoor_aware_c,°C,21.05–41.02,decimal,simulated,Indoor temperature at interval end under occupancy-aware control.
+cooling_aware_kwh,kWh per 15 min,0–1.595,decimal,simulated,Occupancy-aware cooling energy for the interval.
+control_decision,none,Maintain cooling / Prepare for class / Review setback,text,simulated,Occupancy-aware decision recorded for the interval.
+target_next_hour_kwh,kWh over four intervals,0–4.98 or blank,decimal,simulated,Sum of fixed-schedule energy in the four following intervals. Blank at each room's final four rows.
